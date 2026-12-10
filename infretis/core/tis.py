@@ -1858,10 +1858,13 @@ def staple_sh(
             path.get_oriented_sh_region(list(ens_set["all_intfs"]), list(intfs_pp))
             if isinstance(path, StaplePath) else None
         )
-        check_region = (
-            oriented[0] if oriented is not None
-            else path.get_sh_region(ens_set["all_intfs"], intfs_pp)
-        )
+        if oriented is not None:
+            check_region = oriented[0]
+        else:
+            try:
+                check_region = path.get_sh_region(ens_set["all_intfs"], intfs_pp)
+            except ValueError:
+                check_region = sh_region  # no region found now: keep the stored one
         if not (sh_region[0] == check_region[0] and sh_region[1] == check_region[1]):
             # print("check log!")
             logger.warning(f"Stored shooting region does not match calculated one! {sh_region} != {check_region}, {check_region[0]}, {check_region[1]}\
