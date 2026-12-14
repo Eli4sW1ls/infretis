@@ -707,10 +707,36 @@ class REPEX_state_staple(REPEX_state):
         return P
 
     @profiled
+    def _valid_start(self, arr):
+        """Row of `arr` that sits in each column of a permutation every path is valid in (the diagonal where it
+        is valid, else a maximum matching); None where no such permutation exists."""
+        size = len(arr)
+        if np.all(np.diag(arr) > 0):
+            return np.arange(size)
+        from scipy.optimize import linear_sum_assignment
+        rows, cols = linear_sum_assignment((np.asarray(arr) <= 0).astype(float))
+        if np.any(np.asarray(arr)[rows, cols] <= 0):
+            return None
+        start = np.empty(size, dtype=int)
+        start[cols] = rows
+        return start
+
     def random_prob(self, arr, n=10_000):
-        """P matrix calculation for specific W matrix."""
-        out = np.eye(len(arr), dtype="longdouble")
-        current_state = np.eye(len(arr))
+        """P matrix calculation for specific W matrix.
+
+        The Markov chain over permutations starts from a permutation every path is valid in. That is the identity
+        only while each path is valid in the ensemble it sits in; after `swap` has put a displaced path into an
+        ensemble it is not valid in (the block is then not on its diagonal), the identity start returned
+        probability mass on invalid pairs and the next pick gave a path to an ensemble it cannot be in (OAH-G5
+        pass 3, 2026-12-14: path 2, valid in ensembles 1-6, shot in ensemble 10). Where no valid permutation
+        exists the old identity start is kept."""
+        size = len(arr)
+        perm0 = self._valid_start(arr)
+        if perm0 is None:
+            perm0 = np.arange(size)
+        current_state = np.zeros((size, size))
+        current_state[perm0, np.arange(size)] = 1.0
+        out = current_state.astype("longdouble")
         choices = len(arr) // 2
         even = choices * 2 == len(arr)
 
@@ -727,7 +753,7 @@ class REPEX_state_staple(REPEX_state):
         start = 0
         zero_one = np.array([0, 1])
         p_m = np.array([1, -1])
-        temp = np.where(current_state == 1)
+        temp = (perm0.copy(), np.arange(size))              # (row, column) of the ones, in column order
 
         for i in range(n):
             direction = self.rgen.choice(p_m)
