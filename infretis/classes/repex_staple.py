@@ -1392,46 +1392,26 @@ class REPEX_state_staple(REPEX_state):
                             else:
                                 sh_region = out_traj.sh_region[ens_num]
                         if st[1] == end[1]:
-                            if ens_num in [0, 1]: 
-                                if ens_num == 0:
-                                    if pptype == "LMR":
-                                        e_offset = 1
-                                    elif pptype == "RML":
-                                        s_offset = 1 
-                                elif ens_num == 1:
-                                    # Mirror of the last ensemble: every path type is accepted. The stored
-                                    # pptype is the label of the shot segment before the extension, so a path
-                                    # whose backward part stopped at R and was then extended into A carries
-                                    # "RML" although both of its turns are at A. Both turns at A: the end turns
-                                    # at the first interface below the path's maximum: 1 for an LML path (it
-                                    # stays below R), one more (2) for a path that went above R. Both turns at
-                                    # an interior interface: no offsets, as in the middle ensembles.
-                                    # Start->end is forced to 0 -> fwd (no randomness), except for an
-                                    # "RML" shot: the extension was prepended, so the turn above is at the
-                                    # start and the path ends in A (fwd -> 0).
-                                    if st[1] == 0:
-                                        high = int(np.searchsorted(self.interfaces, out_traj.ordermax[0]))
-                                        fwd = max(high - 1, 1)
-                                        if pptype == "RML":
-                                            s_offset, e_offset = fwd, 0
-                                        else:
-                                            s_offset, e_offset = 0, fwd
-                            elif ens_num == len(self.ensembles) - 2:
-                                # Every path type is accepted in the last ensemble. The stored pptype is the
-                                # label of the shot segment before the extension (staple_sh), so a path whose
-                                # forward part stopped at L and was then extended back into B carries "RML"
-                                # although both of its turns are at B. Weights do not use this label
-                                # (get_pptype per ensemble). Both turns at B: one end (coin flip) turns at the
-                                # first interface above the path's minimum: n - 2 for an RMR path (it stays above
-                                # L), one more back (n - 3) for a path that went below L, such as an "RML" shot
-                                # extended back into B. Both turns at an interior interface: no offsets, as in
-                                # the middle ensembles.
-                                if st[1] == len(self.interfaces) - 1:
-                                    low = int(np.searchsorted(self.interfaces, out_traj.ordermin[0]))
-                                    back = -(len(self.interfaces) - 1 - min(low, len(self.interfaces) - 2))
-                                    e_offset = back if self.rgen.random() < 0.5 else 0
-                                    s_offset = back - e_offset
-                        
+                            if st[1] == 0:
+                                # Both turns at A (the path starts and ends in A): the turn above is at the
+                                # interface nearest the path's maximum (`_a_side_offsets`), in every ensemble.
+                                s_offset, e_offset = self._a_side_offsets(
+                                    self.interfaces, out_traj.ordermax[0], pptype, ens_num
+                                )
+                            elif st[1] == len(self.interfaces) - 1:
+                                # Both turns at B (the path starts and ends in B): the turn below is at the
+                                # interface nearest above the path's minimum, at the end given by the stored
+                                # orientation (`_b_side_offsets`), in every ensemble. In the last ensemble every path
+                                # type is accepted and the stored pptype is the label of the shot segment before the
+                                # extension (staple_sh), so a path whose forward part stopped at L and was then
+                                # extended back into B carries "RML" although both of its turns are at B; the
+                                # orientation does not depend on it. The turn cannot be at B itself there (n - 2).
+                                s_offset, e_offset = self._b_side_offsets(
+                                    self.interfaces, out_traj.ordermin[0], pptype, ens_num,
+                                    last_ens=len(self.ensembles) - 2,
+                                    orientation=self._b_side_orientation(out_traj, pptype, self.rgen),
+                                )
+
                         # print(f"{out_traj.path_number}, pptype: {pptype}, sh_region: {sh_region}")
                         self.traj_data[traj_num] = {
                             "ens_save_idx": ens_save_idx,
@@ -1560,22 +1540,16 @@ class REPEX_state_staple(REPEX_state):
                 )
                 if oriented is not None:
                     sh_region, pptype = oriented
-            if i in [0, 1] and st[1] == end[1] == 0:
-                if i == 0:
-                    if pptype == "LMR":
-                        e_offset = 1
-                    elif pptype == "RML":
-                        s_offset = 1 
-                elif i == 1:
-                    # As in treat_output: every type is accepted; the turn
-                    # above A is at the first interface below the maximum,
-                    # at the start for an RML path.
-                    high = int(np.searchsorted(interfaces, paths[i+1].ordermax[0]))
-                    fwd = max(high - 1, 1)
-                    if pptype == "RML":
-                        s_offset, e_offset = fwd, 0
-                    else:
-                        s_offset, e_offset = 0, fwd
+            if st[1] == end[1] == 0:
+                # As in treat_output: both turns at A, the turn above is at the interface nearest the maximum.
+                s_offset, e_offset = self._a_side_offsets(interfaces, paths[i+1].ordermax[0], pptype, i)
+            elif st[1] == end[1] == len(interfaces) - 1:
+                # As in treat_output: both turns at B, the turn below is at the interface nearest above the minimum,
+                # at the end given by the stored orientation.
+                s_offset, e_offset = self._b_side_offsets(
+                    interfaces, paths[i+1].ordermin[0], pptype, i, last_ens=len(self.ensembles) - 2,
+                    orientation=self._b_side_orientation(paths[i+1], pptype, self.rgen),
+                )
             if not valid:
                 logger.warning("Path does not have valid turns, cannot load staple path.")
                 raise ValueError("Path does not have valid turns.")
@@ -1636,6 +1610,55 @@ class REPEX_state_staple(REPEX_state):
             "mc_move": getattr(paths[0], 'generated', 'initial'),
             "ensemble": -1,
         }
+
+    @staticmethod
+    def _a_side_offsets(interfaces, order_max, pptype, ens_num):
+        """(s_offset, e_offset) of a staple path whose both turns are at A (check_turns: a path that starts and ends in
+        A has start and end turn 0, whatever its maximum).
+
+        One of the two turns is the turn above: the interface nearest below the path's maximum, as in
+        `staple_path._turn_from_end` (index = number of interfaces below the maximum, minus 1). It is the start
+        turn for an "RML" shot (the extension was prepended), else the end turn. Without this offset a path that
+        reaches beyond the first interfaces above A would be labelled (0, 0) (dropped by iSTAR) or, in [0+], (0, 1)
+        whatever its maximum; the iSTAR local crossing probabilities of the windows next to A were then 2-5 times too
+        low (loop_z_dp2, 2026-12-16; checked against brute-force Brownian dynamics). Floors: 1 in [1+] (as before),
+        1 for an LMR/RML shot in [0+] (it crossed lambda_1), 0 elsewhere (0LML0 stays (0, 0))."""
+        top = max(int(np.searchsorted(interfaces, order_max)) - 1, 0)
+        if ens_num == 1 or (ens_num == 0 and pptype in ("LMR", "RML")):
+            top = max(top, 1)
+        return (top, 0) if pptype == "RML" else (0, top)
+
+    @staticmethod
+    def _b_side_offsets(interfaces, order_min, pptype, ens_num, last_ens=None, orientation=None):
+        """(s_offset, e_offset) of a staple path whose both turns are at B: the mirror of `_a_side_offsets`.
+
+        `check_turns` gives a path that starts and ends in B start and end turn n - 1, whatever its minimum (as it
+        gives (0, 0) to a path in A). One of the two turns is the turn below: the interface nearest above the path's
+        minimum (the offsets are <= 0). `orientation` ("start"/"end", `StaplePath.orientation`, stored when the path
+        was made) says which end it is; without one it is the start turn for an "LMR" shot (the mirror of the "RML"
+        shot of the A side: the extension was prepended), else the end turn. Without this offset a path that went down beyond the
+        last window was labelled (n - 1, n - 1) in the middle ensembles, which carries no information about where it
+        turned, so the windows next to B miss these paths (the mirror of the A-side error).
+
+        Cap: n - 2 in the last ensemble (`last_ens`, as in `treat_output`), where the turn cannot be at B itself.
+        Elsewhere the turn can only be at n - 1 for a path that stays above the last window, which has no offset."""
+        n = len(interfaces)
+        low = min(int(np.searchsorted(interfaces, order_min, side="right")), n - 1)
+        if last_ens is not None and ens_num == last_ens:
+            low = min(low, n - 2)
+        off = low - (n - 1)
+        at_start = (pptype == "LMR") if orientation is None else (orientation == "start")
+        return (off, 0) if at_start else (0, off)
+
+    @staticmethod
+    def _b_side_orientation(path, pptype, rgen):
+        """The stored orientation of a B-side path. An LML/RMR path whose orientation is still open (it was loaded:
+        the orientation is not saved) is drawn here, 1/2 each as the coin of `staple_extender`, and stored on the
+        path, as `StaplePath.get_oriented_sh_region` does. For LMR/RML the pptype fixes the end: None is returned."""
+        ori = getattr(path, "orientation", None)
+        if ori is None and pptype in ("LML", "RMR") and hasattr(path, "orientation"):
+            ori = path.orientation = "start" if rgen.random() < 0.5 else "end"
+        return ori
 
     def initiate_ensembles(self):
         """Create all the ensemble dicts from the *toml config dict."""
